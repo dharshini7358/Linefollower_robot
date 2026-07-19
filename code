@@ -1,1 +1,312 @@
+/**********************************************************************
+* ESP32 PID LINE FOLLOWER ROBOT
+* 1. Motor Driver Test
+* 2. QTR Sensor Calibration & Testing
+* 3. Final Bluetooth-based PID Line Follower
+*
+**********************************************************************
 
+
+
+//=====================================================================
+//                    STAGE 1 : MOTOR DRIVER TEST
+//=====================================================================
+
+/*
+Purpose:
+- Verify TB6612FNG motor driver connections.
+- Check both motors rotate correctly before integrating sensors.
+*/
+
+// Motor pins
+int AIN1 = 21, AIN2 = 22, PWMA = 18;
+int BIN1 = 27, BIN2 = 23, PWMB = 19;
+int STBY = 5;
+
+int speedA = 100;
+int speedB = 100;
+
+void setup() {
+
+  pinMode(AIN1, OUTPUT);
+  pinMode(AIN2, OUTPUT);
+  pinMode(PWMA, OUTPUT);
+  pinMode(BIN1, OUTPUT);
+  pinMode(BIN2, OUTPUT);
+  pinMode(PWMB, OUTPUT);
+  pinMode(STBY, OUTPUT);
+
+  Serial.begin(115200);
+  Serial.println("Starting Motor Test");
+
+  digitalWrite(STBY, HIGH);
+
+  digitalWrite(AIN1, HIGH);
+  digitalWrite(AIN2, LOW);
+  analogWrite(PWMA, speedA);
+
+  digitalWrite(BIN1, HIGH);
+  digitalWrite(BIN2, LOW);
+  analogWrite(PWMB, speedB);
+
+  delay(5000);
+
+  analogWrite(PWMA, 0);
+  analogWrite(PWMB, 0);
+
+  digitalWrite(STBY, LOW);
+
+  Serial.println("Motor Test Completed");
+}
+
+void loop() {
+}
+
+
+
+
+
+//=====================================================================
+//                  STAGE 2 : SENSOR CALIBRATION TEST
+//=====================================================================
+
+/*
+Purpose:
+- Calibrate all eight IR sensors.
+- Compute weighted average line position.
+- Print calibrated values to Serial Monitor.
+*/
+
+const int NUM_SENSORS = 8;
+
+const int sensorPins[NUM_SENSORS] =
+{32,33,34,35,36,39,25,26};
+
+int minVals[NUM_SENSORS];
+int maxVals[NUM_SENSORS];
+int calibratedValues[NUM_SENSORS];
+
+int weights[NUM_SENSORS] =
+{0,1000,2000,3000,4000,5000,6000,7000};
+
+void setup(){
+
+  Serial.begin(115200);
+  delay(1000);
+
+  Serial.println("Starting Sensor Calibration");
+
+  for(int i=0;i<NUM_SENSORS;i++){
+      minVals[i]=4095;
+      maxVals[i]=0;
+  }
+
+  unsigned long startTime=millis();
+
+  while(millis()-startTime<10000){
+
+      for(int i=0;i<NUM_SENSORS;i++){
+
+          int val=analogRead(sensorPins[i]);
+
+          if(val<minVals[i]) minVals[i]=val;
+
+          if(val>maxVals[i]) maxVals[i]=val;
+      }
+
+      delay(5);
+  }
+
+  Serial.println("Calibration Completed");
+
+}
+
+void loop(){
+
+  long weightedSum=0;
+  long total=0;
+
+  for(int i=0;i<NUM_SENSORS;i++){
+
+      int val=analogRead(sensorPins[i]);
+
+      if(maxVals[i]==minVals[i])
+          calibratedValues[i]=0;
+
+      else{
+
+          calibratedValues[i]=map(val,minVals[i],maxVals[i],0,1000);
+
+          calibratedValues[i]=constrain(calibratedValues[i],0,1000);
+
+      }
+
+      weightedSum+=(long)calibratedValues[i]*weights[i];
+
+      total+=calibratedValues[i];
+  }
+
+  int position=0;
+
+  if(total!=0)
+      position=weightedSum/total;
+
+  Serial.print("Line Position : ");
+  Serial.println(position);
+
+  delay(100);
+
+}
+
+
+
+
+
+//=====================================================================
+//             STAGE 3 : BLUETOOTH PID LINE FOLLOWER
+//=====================================================================
+
+/*
+Purpose:
+- Integrate sensor readings and PID control.
+- Control both motors.
+- Tune PID parameters wirelessly using Bluetooth.
+*/
+
+#include "BluetoothSerial.h"
+
+BluetoothSerial SerialBT;
+
+const int NUM_SENSORS = 8;
+const int sensorPins[NUM_SENSORS]={32,33,34,35,36,39,25,26};
+
+int minVals[NUM_SENSORS];
+int maxVals[NUM_SENSORS];
+int calibratedValues[NUM_SENSORS];
+int weights[NUM_SENSORS]={0,1000,2000,3000,4000,5000,6000,7000};
+
+// Motor Pins
+
+int AIN1=21;
+int AIN2=22;
+int PWMA=18;
+
+int BIN1=27;
+int BIN2=23;
+int PWMB=19;
+
+int STBY=5;
+
+// PID Parameters
+
+float Kp=0.3;
+float Kd=0.15;
+
+int baseSpeed=70;
+int maxSpeed=120;
+
+int lineCenter=3500;
+
+int lastError=0;
+
+int leftOffset=0;
+int rightOffset=0;
+
+void setup() {
+  Serial.begin(115200);
+  SerialBT.begin("ESP32Bot");
+
+  pinMode(AIN1, OUTPUT); pinMode(AIN2, OUTPUT); pinMode(PWMA, OUTPUT);
+  pinMode(BIN1, OUTPUT); pinMode(BIN2, OUTPUT); pinMode(PWMB, OUTPUT);
+  pinMode(STBY, OUTPUT);
+  digitalWrite(STBY, HIGH);
+
+  // Sensor calibration
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    minVals[i] = 4095;
+    maxVals[i] = 0;
+  }
+
+  Serial.println("Calibrating...");
+  unsigned long start = millis();
+  while (millis() - start < 10000) {
+    for (int i = 0; i < NUM_SENSORS; i++) {
+      int val = analogRead(sensorPins[i]);
+      if (val < minVals[i]) minVals[i] = val;
+      if (val > maxVals[i]) maxVals[i] = val;
+    }
+    delay(5);
+  }
+  Serial.println("Calibration done.");
+}
+
+void loop() {
+  handleBluetooth();
+
+  long weightedSum = 0;
+  long total = 0;
+  for (int i = 0; i < NUM_SENSORS; i++) {
+    int val = analogRead(sensorPins[i]);
+    if (maxVals[i] == minVals[i]) {
+      calibratedValues[i] = 0;
+    } else {
+      calibratedValues[i] = map(val, minVals[i], maxVals[i], 0, 1000);
+      calibratedValues[i] = constrain(calibratedValues[i], 0, 1000);
+    }
+    weightedSum += (long)calibratedValues[i] * weights[i];
+    total += calibratedValues[i];
+  }
+
+  int position = total != 0 ? weightedSum / total : lineCenter;
+  int error = position - lineCenter;
+  int correction = Kp * error + Kd * (error - lastError);
+  lastError = error;
+
+  int leftMotorSpeed = baseSpeed + correction + leftOffset;
+  int rightMotorSpeed = baseSpeed - correction + rightOffset;
+
+  leftMotorSpeed = constrain(leftMotorSpeed, 0, maxSpeed);
+  rightMotorSpeed = constrain(rightMotorSpeed, 0, maxSpeed);
+  setMotor(leftMotorSpeed, rightMotorSpeed);
+
+  delay(5);
+}
+
+void setMotor(int left, int right) {
+  digitalWrite(STBY, HIGH);
+
+  digitalWrite(AIN1, HIGH); digitalWrite(AIN2, LOW);
+  digitalWrite(BIN1, HIGH); digitalWrite(BIN2, LOW);
+
+  analogWrite(PWMA, left);
+  analogWrite(PWMB, right);
+}
+
+void handleBluetooth() {
+  while (SerialBT.available()) {
+    String input = SerialBT.readStringUntil('\n');
+    input.trim();
+    if (input.startsWith("P")) {
+      Kp = input.substring(1).toFloat();
+      SerialBT.print("Kp set to: "); SerialBT.println(Kp);
+    } else if (input.startsWith("D")) {
+      Kd = input.substring(1).toFloat();
+      SerialBT.print("Kd set to: "); SerialBT.println(Kd);
+    } else if (input.startsWith("L")) {
+      leftOffset = input.substring(1).toInt();
+      SerialBT.print("Left motor offset set to: "); SerialBT.println(leftOffset);
+    } else if (input.startsWith("R")) {
+      rightOffset = input.substring(1).toInt();
+      SerialBT.print("Right motor offset set to: "); SerialBT.println(rightOffset);
+    } else if (input.startsWith("B")) {
+      baseSpeed = input.substring(1).toInt();
+      SerialBT.print("Base speed set to: "); SerialBT.println(baseSpeed);
+    } else if (input.startsWith("M")) {
+      maxSpeed = input.substring(1).toInt();
+      SerialBT.print("Max speed set to: "); SerialBT.println(maxSpeed);
+    } else if (input.startsWith("C")) {
+      lineCenter = input.substring(1).toInt();
+      SerialBT.print("Line center set to: "); SerialBT.println(lineCenter);
+    }
+  }
+}
